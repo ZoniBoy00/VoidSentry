@@ -145,6 +145,16 @@ test('a denial starts the cooldown; after it the person may appeal again', async
   assert.equal((await appeals.listForAppellant(client, USER))[0].state, 'can-appeal');
 });
 
+test('an appeal closed unanswered can be sent again at once', async () => {
+  reset();
+  await submit('Please lift my ban, it was a mistake.');
+  Object.assign(appealRows[0], { status: 'closed', decided_at: new Date() });
+
+  const [entry] = await appeals.listForAppellant(client, USER);
+  assert.equal(entry.state, 'can-appeal');
+  assert.equal(entry.appeal.status, 'closed');
+});
+
 test('approving lifts the ban once, and a second decision is refused', async () => {
   reset();
   await submit('Please lift my ban, it was a mistake.');

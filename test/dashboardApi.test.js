@@ -92,7 +92,7 @@ function makeGuild(id, name, { canBan = true, canPostWarning = true } = {}) {
         ['11111111111111119', { id: '11111111111111119', name: 'do-not-post', permissionsFor: () => ({ has: () => canPostWarning }) }],
       ]),
     },
-    roles: { cache: new Map([['99999999999999999', { name: 'Staff' }]]) },
+    roles: { cache: new Map([['99999999999999999', { id: '99999999999999999', name: 'Staff' }]]) },
   };
 }
 
@@ -690,5 +690,40 @@ test('Manage Server can only look, and only where an administrator allowed it', 
 
     readOnlyAccess = false;
     assert.equal((await ask(`/api/guilds/${GUILD}`)).status, 404);
+  });
+});
+
+test('the new server options are validated before anything is saved', async t => {
+  const names = ['setOwnerAlerts', 'setReadOnlyAccess', 'setAppealInstructions', 'setAppealPingRole', 'setAppealExpireDays'];
+  const originals = names.map(name => guildSettings[name]);
+  const calls = [];
+  names.forEach(name => { guildSettings[name] = async (guildId, value) => { calls.push([name, value]); }; });
+  t.after(() => names.forEach((name, i) => { guildSettings[name] = originals[i]; }));
+
+  await withServer({ token: TOKEN }, async server => {
+    const post = body => request(server, `/api/guilds/${GUILD}/settings`, { method: 'POST', body });
+    for (const body of [
+      { ownerAlerts: 'no' }, { readOnlyAccess: 1 }, { appealInstructions: 5 }, { appealInstructions: 'x'.repeat(501) },
+      { appealPingRoleId: GUILD }, { appealPingRoleId: '12121212121212121' }, { appealExpireDays: 0 }, { appealExpireDays: 'soon' },
+    ]) {
+      const response = await post(body);
+      assert.equal(response.status, 422, JSON.stringify(body));
+      assert.ok(response.body.error);
+    }
+    assert.deepEqual(calls, []);
+
+    const response = await post({
+      ownerAlerts: false, readOnlyAccess: true, appealInstructions: '  Which account? ',
+      appealPingRoleId: '99999999999999999', appealExpireDays: 14,
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(calls, [
+      ['setOwnerAlerts', false], ['setReadOnlyAccess', true], ['setAppealInstructions', 'Which account?'],
+      ['setAppealPingRole', '99999999999999999'], ['setAppealExpireDays', 14],
+    ]);
+
+    calls.length = 0;
+    assert.equal((await post({ appealInstructions: '', appealPingRoleId: null, appealExpireDays: null })).status, 200);
+    assert.deepEqual(calls, [['setAppealInstructions', null], ['setAppealPingRole', null], ['setAppealExpireDays', null]]);
   });
 });
