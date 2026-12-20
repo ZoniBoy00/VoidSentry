@@ -20,8 +20,7 @@ const logger = require('../utils/logger');
  */
 async function leaveIfBlocked(guild) {
     try {
-        const blocked = (await db.getGuildBlocks()).some(row => row.guild_id === guild.id);
-        if (!blocked) return false;
+        if (!await db.isGuildBlocked(guild.id)) return false;
         await guild.leave();
         logger.info(`Left blocked server ${guild.name} (${guild.id}).`);
         return true;

@@ -23,13 +23,13 @@ const { leaveIfBlocked } = require('../src/events/guildCreate');
 const GUILD = '22222222222222222';
 
 test('a blocked server is left as soon as the bot is added, others are not', async () => {
-  db.getGuildBlocks = async () => [{ guild_id: GUILD }];
+  db.isGuildBlocked = async id => id === GUILD;
   let left = 0;
   const guild = id => ({ id, name: 'x', leave: async () => { left += 1; } });
   assert.equal(await leaveIfBlocked(guild(GUILD)), true);
   assert.equal(await leaveIfBlocked(guild('33333333333333333')), false);
   assert.equal(left, 1);
-  db.getGuildBlocks = async () => { throw new Error('database down'); };
+  db.isGuildBlocked = async () => { throw new Error('database down'); };
   assert.equal(await leaveIfBlocked(guild(GUILD)), false);
 });
 

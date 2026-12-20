@@ -274,6 +274,8 @@ test('database integration', { skip: !enabled && 'set TEST_DB_HOST to run agains
     await db.addGuildBlock(guild, 'Blocked');
     await db.addGuildBlock(guild, 'Blocked');
     assert.equal((await db.getGuildBlocks()).length, 1);
+    assert.equal(await db.isGuildBlocked(guild), true);
+    assert.equal(await db.isGuildBlocked('99999999999999991'), false);
     assert.equal(await db.removeGuildBlock(guild), true);
     assert.equal(await db.removeGuildBlock(guild), false);
 

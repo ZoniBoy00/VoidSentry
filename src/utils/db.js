@@ -742,7 +742,19 @@ async function removeGuildBlock(guildId) {
     return result.affectedRows > 0;
 }
 
-/** Every blocked server, newest first. */
+/**
+ * Asked for one server at a time, so a long blocklist can never let one through.
+ *
+ * @param {string} guildId - Server ID
+ * @returns {Promise<boolean>}
+ */
+async function isGuildBlocked(guildId) {
+    const db = await getPool();
+    const [rows] = await db.query('SELECT 1 FROM guild_blocks WHERE guild_id = ?', [guildId]);
+    return rows.length > 0;
+}
+
+/** The newest blocked servers, for the owner's list. */
 async function getGuildBlocks() {
     const db = await getPool();
     const [rows] = await db.query('SELECT guild_id, guild_name, created_at FROM guild_blocks ORDER BY created_at DESC LIMIT 500');
@@ -846,6 +858,7 @@ module.exports = {
     addGuildBlock,
     removeGuildBlock,
     getGuildBlocks,
+    isGuildBlocked,
     addDryRun,
     getDryRuns,
     deleteDryRunsByUser,
