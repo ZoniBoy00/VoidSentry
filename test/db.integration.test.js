@@ -113,6 +113,17 @@ test('database integration', { skip: !enabled && 'set TEST_DB_HOST to run agains
     assert.equal(page.rows.length, 1);
   });
 
+  await t.test('search filters by date, channel and whether a message was recorded', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    assert.equal((await db.searchBans(GUILD, { from: now - 3600, before: now + 3600 })).total, 2);
+    assert.equal((await db.searchBans(GUILD, { before: now - 3600 })).total, 0);
+    assert.equal((await db.searchBans(GUILD, { channel: 'do-not-post' })).total, 2);
+    assert.equal((await db.searchBans(GUILD, { channel: 'elsewhere' })).total, 0);
+    assert.equal((await db.searchBans(GUILD, { hasMessage: true })).total, 2);
+    assert.equal((await db.searchBans(GUILD, { hasMessage: false })).total, 0);
+    assert.deepEqual(await db.getBanChannels(GUILD), ['do-not-post']);
+  });
+
   await t.test('counts and statistics', async () => {
     assert.equal(Number(await db.getBanCount()), 3);
     assert.equal(Number(await db.getBanCount(GUILD)), 2);
@@ -171,6 +182,9 @@ test('database integration', { skip: !enabled && 'set TEST_DB_HOST to run agains
     assert.equal(entries[0].detail.length, 300);
     assert.equal(entries[1].detail, 'first');
     assert.equal((await db.getAudit(GUILD, 1)).length, 1);
+    await db.addAudit({ guildId: GUILD, userId: OTHER_USER, detail: 'theirs' });
+    assert.deepEqual((await db.getAudit(GUILD, 10, OTHER_USER)).map(row => row.detail), ['theirs']);
+    assert.deepEqual((await db.getAuditUsers(GUILD)).sort(), [USER, OTHER_USER].sort());
   });
 
   await t.test('leaving a server removes its settings but keeps its bans', async () => {

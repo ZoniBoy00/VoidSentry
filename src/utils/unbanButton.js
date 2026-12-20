@@ -22,16 +22,22 @@ const DISCORD_ID_REGEX = /^\d{17,19}$/;
  * Row with a single unban button for the given user.
  *
  * @param {string} userId - Banned user's ID
+ * @param {{appealsUrl?: string|null}} [options] - Adds a link to the appeal page, for servers that accept appeals
  * @returns {import('discord.js').ActionRowBuilder}
  */
-function createUnbanRow(userId) {
-    return new ActionRowBuilder().addComponents(
+function createUnbanRow(userId, { appealsUrl = null } = {}) {
+    const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
             .setCustomId(`${UNBAN_PREFIX}${userId}`)
             .setLabel('Unban')
             .setEmoji('↩️')
             .setStyle(ButtonStyle.Secondary),
     );
+    // Moderators can copy it to the banned person; link buttons need no handling.
+    if (/^https:\/\//.test(appealsUrl || '')) {
+        row.addComponents(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Appeal page').setURL(appealsUrl));
+    }
+    return row;
 }
 
 /** Row showing that the ban was lifted; the button can no longer be pressed. */

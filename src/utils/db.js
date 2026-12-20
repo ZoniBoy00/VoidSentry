@@ -147,27 +147,45 @@ async function getBans(limit = 50, offset = 0, guildId = null) {
 }
 
 /**
+ * WHERE clause shared by the ban searches.
+ *
+ * @param {string|null} guildId - Server to search in (null = all servers)
+ * @param {{query?: string, from?: number|null, before?: number|null, channel?: string, hasMessage?: boolean|null}} filters -
+ *   `from` and `before` are Unix seconds; `hasMessage` true keeps bans with a recorded message, false those without
+ * @returns {{where: string, params: unknown[]}}
+ */
+function banFilter(guildId, { query = '', from = null, before = null, channel = '', hasMessage = null } = {}) {
+    const conditions = [];
+    const params = [];
+    const add = (condition, ...values) => {
+        conditions.push(condition);
+        params.push(...values);
+    };
+
+    if (guildId) add('guild_id = ?', guildId);
+    const text = query.trim();
+    // Escape LIKE wildcards so the search text is matched literally.
+    if (text) add('(user_id = ? OR user_tag LIKE ?)', text, `%${text.replace(/[\\%_]/g, '\\$&')}%`);
+    if (from !== null) add('created_at >= FROM_UNIXTIME(?)', from);
+    if (before !== null) add('created_at < FROM_UNIXTIME(?)', before);
+    if (channel) add('channel_name = ?', channel);
+    if (hasMessage === true) add('message_content IS NOT NULL');
+    if (hasMessage === false) add('message_content IS NULL');
+
+    return { where: conditions.join(' AND ') || '1 = 1', params };
+}
+
+/**
  * Search bans for the dashboard, newest first.
  *
  * @param {string|null} guildId - Server to search in (null = all servers, for the bot owner)
- * @param {{query?: string, limit?: number, offset?: number}} [options] - Optional user ID or name fragment, and paging
+ * @param {{query?: string, from?: number|null, before?: number|null, channel?: string, hasMessage?: boolean|null, limit?: number, offset?: number}} [options] -
+ *   Optional filters (see banFilter) and paging
  * @returns {Promise<{total: number, rows: Object[]}>}
  */
-async function searchBans(guildId, { query = '', limit = 25, offset = 0 } = {}) {
+async function searchBans(guildId, { limit = 25, offset = 0, ...filters } = {}) {
     const db = await getPool();
-    const params = [];
-    let where = '1 = 1';
-    if (guildId) {
-        where = 'guild_id = ?';
-        params.push(guildId);
-    }
-    const text = query.trim();
-    if (text) {
-        // Escape LIKE wildcards so the search text is matched literally.
-        const escaped = text.replace(/[\\%_]/g, '\\$&');
-        where += ' AND (user_id = ? OR user_tag LIKE ?)';
-        params.push(text, `%${escaped}%`);
-    }
+    const { where, params } = banFilter(guildId, filters);
 
     const [[{ count }]] = await db.query(`SELECT COUNT(*) AS count FROM bans WHERE ${where}`, params);
     const [rows] = await db.query(
@@ -177,6 +195,18 @@ async function searchBans(guildId, { query = '', limit = 25, offset = 0 } = {}) 
     );
 
     return { total: Number(count), rows };
+}
+
+/**
+ * Names of the trap channels a server's bans happened in, for the filter.
+ *
+ * @param {string} guildId - Server ID
+ * @returns {Promise<string[]>}
+ */
+async function getBanChannels(guildId) {
+    const db = await getPool();
+    const [rows] = await db.query('SELECT DISTINCT channel_name FROM bans WHERE guild_id = ? ORDER BY channel_name LIMIT 100', [guildId]);
+    return rows.map(row => row.channel_name);
 }
 
 /**
@@ -197,7 +227,7 @@ async function getBanActivity(guildId, days = 30, limit = 50000) {
     }
 
     const [rows] = await db.query(
-        `SELECT created_at, guild_id, channel_name FROM bans WHERE ${where} ORDER BY created_at DESC LIMIT ?`,
+        `SELECT created_at, guild_id, channel_name, user_id FROM bans WHERE ${where} ORDER BY created_at DESC LIMIT ?`,
         [...params, limit + 1]
     );
     return { rows: rows.slice(0, limit), truncated: rows.length > limit };
@@ -386,15 +416,32 @@ async function addAudit({ guildId, userId, detail }) {
  *
  * @param {string} guildId - Server ID
  * @param {number} [limit] - Maximum number of entries
+ * @param {string|null} [userId] - Only changes made by this person
  * @returns {Promise<Object[]>}
  */
-async function getAudit(guildId, limit = 25) {
+async function getAudit(guildId, limit = 25, userId = null) {
     const db = await getPool();
+    const byUser = userId ? ' AND user_id = ?' : '';
     const [rows] = await db.query(
-        'SELECT id, user_id, detail, created_at FROM audit_log WHERE guild_id = ? ORDER BY created_at DESC, id DESC LIMIT ?',
-        [guildId, limit]
+        `SELECT id, user_id, detail, created_at FROM audit_log WHERE guild_id = ?${byUser} ORDER BY created_at DESC, id DESC LIMIT ?`,
+        userId ? [guildId, userId, limit] : [guildId, limit]
     );
     return rows;
+}
+
+/**
+ * Everyone who appears in a server's change log, most recently active first.
+ *
+ * @param {string} guildId - Server ID
+ * @returns {Promise<string[]>} User IDs
+ */
+async function getAuditUsers(guildId) {
+    const db = await getPool();
+    const [rows] = await db.query(
+        'SELECT user_id FROM audit_log WHERE guild_id = ? GROUP BY user_id ORDER BY MAX(created_at) DESC LIMIT 50',
+        [guildId]
+    );
+    return rows.map(row => row.user_id);
 }
 
 /**
@@ -673,6 +720,7 @@ module.exports = {
     findBansByUserId,
     getBans,
     searchBans,
+    getBanChannels,
     getBanActivity,
     getRecentBannedUsers,
     getBanCountsByGuild,
@@ -687,6 +735,7 @@ module.exports = {
     removeGuildData,
     addAudit,
     getAudit,
+    getAuditUsers,
     loadSessionRevocations,
     setSessionRevocation,
     addExemptRole,

@@ -18,10 +18,11 @@
  *   POST /api/me/revoke             sign the user out of every dashboard session
  *   GET  /api/guilds?ids=1,2,3      which of these servers the user may open
  *   GET  /api/guilds/:id            settings, health and totals of one server
- *   GET  /api/guilds/:id/bans       ban history of one server (?page=, ?q=)
+ *   GET  /api/guilds/:id/bans       ban history of one server (?page=, ?q=, ?from=, ?to=, ?channel=, ?message=yes|no)
  *   GET  /api/guilds/:id/export     the newest 2,000 bans of one server, for a CSV download
  *   GET  /api/guilds/:id/stats      ban statistics of one server for the last 30 days
- *   GET  /api/guilds/:id/audit      recent settings changes made through the dashboard
+ *   GET  /api/guilds/:id/audit      recent settings changes (?user= for one person's)
+ *   GET  /api/guilds/:id/audit-export  the newest 2,000 changes, for a CSV download
  *   POST /api/guilds/:id/settings   change settings (see dashboardSettings.js)
  *   POST /api/guilds/:id/unban      lift a Discord ban ({userId}), with an audit entry
  *   GET  /api/guilds/:id/appeals    open and decided appeals, and who may not appeal
@@ -65,6 +66,8 @@ const MAX_BODY_BYTES = 4096;
 const EXPORT_LIMIT = 2000;
 const EXPORT_MESSAGE_LENGTH = 500;
 const STATS_DAYS = 30;
+/** Change log entries shown on the server page. */
+const AUDIT_PAGE = 25;
 
 /**
  * Requests per minute. A server page makes three requests and a saved change
@@ -218,6 +221,40 @@ function pagingFrom(url) {
     };
 }
 
+/** Start of a YYYY-MM-DD day in UTC as Unix seconds, or null if it is not a date. */
+function dayStart(text) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text ?? '')) return null;
+    const time = Date.parse(`${text}T00:00:00Z`);
+    return Number.isNaN(time) || time < 0 ? null : time / 1000;
+}
+
+/** The ban list filters of a request; anything missing or malformed is not filtered on. */
+function banFiltersFrom(url) {
+    const to = dayStart(url.searchParams.get('to'));
+    const message = url.searchParams.get('message');
+    return {
+        query: (url.searchParams.get('q') || '').slice(0, MAX_QUERY_LENGTH),
+        from: dayStart(url.searchParams.get('from')),
+        // "to" includes the whole day.
+        before: to === null ? null : to + 24 * 60 * 60,
+        channel: (url.searchParams.get('channel') || '').slice(0, MAX_QUERY_LENGTH),
+        hasMessage: message === 'yes' ? true : message === 'no' ? false : null,
+    };
+}
+
+/** Change log entries with the names of who made them. */
+async function auditJson(client, guild, rows) {
+    const names = await lookupNames(client, guild, rows.map(row => row.user_id));
+    return rows.map(row => ({
+        id: row.id,
+        userId: row.user_id,
+        userName: names.get(row.user_id)?.userName ?? null,
+        userTag: names.get(row.user_id)?.userTag ?? null,
+        detail: row.detail,
+        createdAt: new Date(row.created_at).toISOString(),
+    }));
+}
+
 /** Read a small JSON request body; null if it is too large or not JSON. */
 function readJson(req) {
     return new Promise(resolve => {
@@ -279,7 +316,8 @@ function createDashboardApi(client, { limits = {} } = {}) {
         const parts = url.pathname.split('/').filter(Boolean); // ['api', 'guilds', id?, 'bans'?]
 
         // An export reads a whole ban history, so it counts against the search limit too.
-        const isSearch = Boolean(url.searchParams.get('q')) || ['export', 'stats'].includes(parts[parts.length - 1]);
+        const isSearch = ['q', 'from', 'to', 'channel', 'message'].some(name => url.searchParams.get(name))
+            || ['export', 'stats', 'audit-export'].includes(parts[parts.length - 1]);
         // Every limiter counts the request, so one that is already over does not hide the others.
         const allowed = [userLimiter.hit(userId), !isSearch || searchLimiter.hit(userId), totalLimiter.hit('all')];
         if (allowed.includes(false)) return send(429, { error: 'too many requests' });
@@ -460,18 +498,19 @@ function createDashboardApi(client, { limits = {} } = {}) {
                 }
 
                 if (parts[3] === 'audit') {
-                    const rows = await db.getAudit(guild.id);
-                    const names = await lookupNames(client, guild, rows.map(row => row.user_id));
+                    const asked = url.searchParams.get('user');
+                    const person = asked && SNOWFLAKE.test(asked) ? asked : null;
+                    const [rows, userIds] = await Promise.all([db.getAudit(guild.id, AUDIT_PAGE, person), db.getAuditUsers(guild.id)]);
+                    const names = await lookupNames(client, guild, userIds);
                     return send(200, {
-                        entries: rows.map(row => ({
-                            id: row.id,
-                            userId: row.user_id,
-                            userName: names.get(row.user_id)?.userName ?? null,
-                            userTag: names.get(row.user_id)?.userTag ?? null,
-                            detail: row.detail,
-                            createdAt: new Date(row.created_at).toISOString(),
-                        })),
+                        entries: await auditJson(client, guild, rows),
+                        people: userIds.map(id => ({ id, name: names.get(id)?.userName ?? null })),
                     });
+                }
+
+                if (parts[3] === 'audit-export') {
+                    const rows = await db.getAudit(guild.id, EXPORT_LIMIT);
+                    return send(200, { entries: await auditJson(client, guild, rows) });
                 }
 
                 if (parts[3] === 'stats') {
@@ -480,7 +519,7 @@ function createDashboardApi(client, { limits = {} } = {}) {
                 }
 
                 if (parts[3] === 'export') {
-                    const { total, rows } = await db.searchBans(guild.id, { limit: EXPORT_LIMIT });
+                    const { total, rows } = await db.searchBans(guild.id, { ...banFiltersFrom(url), limit: EXPORT_LIMIT });
                     const bans = rows.map(banJson).map(ban => ({
                         ...ban,
                         messageContent: ban.messageContent?.slice(0, EXPORT_MESSAGE_LENGTH) ?? null,
@@ -489,9 +528,10 @@ function createDashboardApi(client, { limits = {} } = {}) {
                 }
 
                 if (parts[3] === 'bans') {
-                    const { page, query } = pagingFrom(url);
-                    const { total, rows } = await db.searchBans(guild.id, { query, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE });
+                    const { page } = pagingFrom(url);
+                    const { total, rows } = await db.searchBans(guild.id, { ...banFiltersFrom(url), limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE });
                     return send(200, {
+                        channels: await db.getBanChannels(guild.id),
                         total,
                         page,
                         pageSize: PAGE_SIZE,

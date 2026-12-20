@@ -30,6 +30,7 @@ const { createLogoAttachment, sanitizeEmbedText } = require('../utils/helpers');
 const { buildMessageEvidence } = require('../utils/messageEvidence');
 const { recordProblem } = require('../utils/banProblems');
 const logger = require('../utils/logger');
+const { APPEALS_URL } = require('../utils/constants');
 const stats = require('../utils/stats');
 const db = require('../utils/db');
 const guildSettings = require('../utils/guildSettings');
@@ -286,7 +287,7 @@ async function handleTrapMessage(client, message, { edited = false } = {}) {
                 await logChannel.send({
                     embeds: [embed],
                     files: [createLogoAttachment()],
-                    components: [createUnbanRow(author.id)],
+                    components: [createUnbanRow(author.id, { appealsUrl: guildConfig.appealsEnabled ? APPEALS_URL : null })],
                     allowedMentions: { parse: [] },
                 });
             }

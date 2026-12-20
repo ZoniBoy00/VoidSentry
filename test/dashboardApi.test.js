@@ -39,6 +39,8 @@ const unbanned = [];
 const left = [];
 let unbanError = null;
 db.addAudit = async entry => { audits.push(entry); };
+db.getAuditUsers = async () => ['44444444444444444'];
+db.getBanChannels = async () => ['trap'];
 db.getAudit = async () => [{ id: 1, user_id: '44444444444444444', detail: 'dry-run turned on', created_at: new Date('2026-10-02T08:00:00Z') }];
 guildSettings.setDryRun = async (guildId, enabled) => { saved.push([guildId, enabled]); };
 db.getBanCountsByGuild = async () => new Map([[GUILD, 7], [OTHER_GUILD, 2]]);
@@ -199,7 +201,7 @@ test('the ban list is paged and searchable', async () => {
     assert.equal(body.pageSize, 25);
     assert.equal(body.bans[0].userTag, 'spammer#0001');
     assert.equal(body.bans[0].createdAt, '2026-10-01T10:00:00.000Z');
-    assert.deepEqual(searches[0], { guildId: GUILD, query: 'spam%mer', limit: 25, offset: 50 });
+    assert.deepEqual(searches[0], { guildId: GUILD, query: 'spam%mer', from: null, before: null, channel: '', hasMessage: null, limit: 25, offset: 50 });
   });
 });
 
@@ -625,4 +627,27 @@ test('an administrator whose membership is gone is refused even if discord.js st
   } finally {
     guild.members = original;
   }
+});
+
+test('ban filters are parsed and passed on; malformed ones are ignored', async t => {
+  const server = createStatsServer(client, { token: TOKEN });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const get = path => fetch(`http://127.0.0.1:${server.address().port}${path}`, {
+    headers: { Authorization: `Bearer ${TOKEN}`, 'X-Discord-User': ADMIN },
+  });
+
+  searches.length = 0;
+  const response = await get(`/api/guilds/${GUILD}/bans?from=2026-10-01&to=2026-10-01&channel=trap&message=no`);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).channels, ['trap']);
+  const start = Date.parse('2026-10-01T00:00:00Z') / 1000;
+  assert.deepEqual([searches[0].from, searches[0].before, searches[0].channel, searches[0].hasMessage], [start, start + 86400, 'trap', false]);
+
+  await get(`/api/guilds/${GUILD}/bans?from=yesterday&to=2026-99-99&message=maybe`);
+  assert.deepEqual([searches[1].from, searches[1].before, searches[1].hasMessage], [null, null, null]);
+
+  const audit = await (await get(`/api/guilds/${GUILD}/audit?user=44444444444444444`)).json();
+  assert.equal(audit.people.length, 1);
+  assert.equal((await (await get(`/api/guilds/${GUILD}/audit-export`)).json()).entries.length, 1);
 });

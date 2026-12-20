@@ -36,3 +36,17 @@ test('an empty history gives zeroes and carries the truncated flag', () => {
     assert.equal(stats.byHour.length, 24);
     assert.equal(stats.byWeekday.length, 7);
 });
+
+test('account age at the time of the ban comes from the user ID', () => {
+    const idFor = date => String((BigInt(date.getTime()) - 1420070400000n) << 22n);
+    const stats = summarizeBans(
+        [
+            { created_at: now, channel_name: 'trap', user_id: idFor(new Date('2026-10-27T11:00:00Z')) },
+            { created_at: now, channel_name: 'trap', user_id: idFor(new Date('2026-10-23T12:00:00Z')) },
+            { created_at: now, channel_name: 'trap', user_id: idFor(new Date('2020-01-01T00:00:00Z')) },
+            { created_at: now, channel_name: 'trap', user_id: 'not an id' },
+        ],
+        { now }
+    );
+    assert.deepEqual(stats.accountAges.map(group => group.count), [1, 1, 0, 0, 0, 1]);
+});
