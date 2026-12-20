@@ -28,6 +28,7 @@ const TEXT_CHANNEL_TYPES = [ChannelType.GuildText, ChannelType.GuildAnnouncement
 const FIELDS = [
     'logChannelId', 'banReason', 'deleteMessageSeconds', 'dryRun', 'addTrapChannel', 'removeTrapChannel', 'addExemptRole', 'removeExemptRole',
     'appealsEnabled', 'appealCooldownDays', 'unblockAppellant', 'repostWarning', 'dismissBanProblems',
+    'ownerAlerts', 'appealInstructions', 'appealPingRoleId', 'appealExpireDays', 'readOnlyAccess',
 ];
 /** Actions that are not settings: each is sent on its own and acted on straight away. */
 const ACTIONS = ['repostWarning', 'dismissBanProblems'];
@@ -229,6 +230,47 @@ async function applySettings(guild, userId, body, { postWarning = postTrapWarnin
         const id = body.unblockAppellant;
         if (typeof id !== 'string' || !SNOWFLAKE.test(id) || !await db.isAppealBlocked(guild.id, id)) return fail('That user is not blocked from appealing.');
         steps.push({ detail: `user ${id} may appeal again`, run: () => db.removeAppealBlock(guild.id, id) });
+    }
+
+    if ('ownerAlerts' in body) {
+        if (typeof body.ownerAlerts !== 'boolean') return fail('Owner messages must be on or off.');
+        steps.push({ detail: `owner messages about ban problems ${body.ownerAlerts ? 'turned on' : 'turned off'}`, run: () => guildSettings.setOwnerAlerts(guild.id, body.ownerAlerts) });
+    }
+
+    if ('readOnlyAccess' in body) {
+        if (typeof body.readOnlyAccess !== 'boolean') return fail('Read-only access must be on or off.');
+        steps.push({ detail: `read-only dashboard access for Manage Server ${body.readOnlyAccess ? 'turned on' : 'turned off'}`, run: () => guildSettings.setReadOnlyAccess(guild.id, body.readOnlyAccess) });
+    }
+
+    if ('appealInstructions' in body) {
+        if (body.appealInstructions !== null && typeof body.appealInstructions !== 'string') return fail('The instructions must be text.');
+        const text = body.appealInstructions?.trim() || null;
+        if (text && text.length > MAX_REASON_LENGTH) return fail(`The instructions can be at most ${MAX_REASON_LENGTH} characters.`);
+        steps.push({ detail: text ? 'appeal instructions changed' : 'appeal instructions removed', run: () => guildSettings.setAppealInstructions(guild.id, text) });
+    }
+
+    if ('appealPingRoleId' in body) {
+        const id = body.appealPingRoleId;
+        const role = typeof id === 'string' && SNOWFLAKE.test(id) ? guild.roles.cache.get(id) : null;
+        if (id !== null && (!role || role.id === guild.id)) return fail('Choose a role of this server.');
+        if (role && !role.mentionable && !me?.permissions?.has(PermissionFlagsBits.MentionEveryone)) {
+            warnings.push(`@${role.name} cannot be pinged yet: allow anyone to mention the role, or give VoidSentry the Mention Everyone permission.`);
+        }
+        steps.push({
+            detail: role ? `appeal ping role set to ${role.name} (${role.id})` : 'appeal ping role removed',
+            run: () => guildSettings.setAppealPingRole(guild.id, role?.id ?? null),
+        });
+    }
+
+    if ('appealExpireDays' in body) {
+        const days = body.appealExpireDays;
+        if (days !== null && (!Number.isInteger(days) || days < 1 || days > MAX_APPEAL_COOLDOWN_DAYS)) {
+            return fail(`Unanswered appeals can close after 1 to ${MAX_APPEAL_COOLDOWN_DAYS} days.`);
+        }
+        steps.push({
+            detail: days === null ? 'unanswered appeals stay open' : `unanswered appeals close after ${days} days`,
+            run: () => guildSettings.setAppealExpireDays(guild.id, days),
+        });
     }
 
     const changes = [];

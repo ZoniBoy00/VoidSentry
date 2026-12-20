@@ -17,13 +17,18 @@ const guildSettings = require('../utils/guildSettings');
 const presence = require('../utils/presence');
 const sessionRevocations = require('../utils/sessionRevocations');
 const { startStatsServer } = require('../utils/statsServer');
-const { DECIDED_RETENTION_DAYS } = require('../utils/appeals');
+const { DECIDED_RETENTION_DAYS, closeStaleAppeals } = require('../utils/appeals');
+const { leaveIfBlocked } = require('./guildCreate');
 
 const RETENTION_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const APPEAL_CHECK_INTERVAL_MS = 60 * 60 * 1000;
+/** Dry-run history is a testing aid, so it is kept only briefly. */
+const DRY_RUN_RETENTION_DAYS = 30;
 
 /**
- * Once a day: clear old captured message content (see MESSAGE_RETENTION_DAYS)
- * and delete appeals decided more than DECIDED_RETENTION_DAYS ago.
+ * Once a day: clear old captured message content (see MESSAGE_RETENTION_DAYS),
+ * delete appeals decided more than DECIDED_RETENTION_DAYS ago and dry-run
+ * entries older than DRY_RUN_RETENTION_DAYS.
  */
 function scheduleRetention() {
     const run = () => {
@@ -35,6 +40,8 @@ function scheduleRetention() {
         db.purgeDecidedAppeals(DECIDED_RETENTION_DAYS)
             .then(count => { if (count > 0) logger.info(`Deleted ${count} appeal(s) decided over ${DECIDED_RETENTION_DAYS} days ago.`); })
             .catch(err => logger.error('Failed to delete old appeals.', err));
+        db.purgeDryRuns(DRY_RUN_RETENTION_DAYS)
+            .catch(err => logger.error('Failed to delete old dry-run entries.', err));
     };
     run();
     setInterval(run, RETENTION_INTERVAL_MS).unref();
@@ -65,6 +72,13 @@ module.exports = {
             // Only the dashboard API uses session revocations.
             if (CONFIG.DASHBOARD_API && CONFIG.STATS_TOKEN) await sessionRevocations.load();
             scheduleRetention();
+            // Joins that happened while the bot was offline raise no event.
+            for (const guild of client.guilds.cache.values()) await leaveIfBlocked(guild);
+            const closeStale = () => closeStaleAppeals(client)
+                .then(count => { if (count > 0) logger.info(`Closed ${count} unanswered appeal(s).`); })
+                .catch(err => logger.error('Failed to close unanswered appeals.', err));
+            closeStale();
+            setInterval(closeStale, APPEAL_CHECK_INTERVAL_MS).unref();
         } catch (err) {
             logger.fatal('Failed to initialize database. Shutting down:', err);
             await db.closePool().catch(() => {});

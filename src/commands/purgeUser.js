@@ -47,6 +47,7 @@ module.exports = {
         try {
             const deleted = await db.deleteBansByUser(userId);
             const appeals = await db.deleteAppealsByUser(userId);
+            await db.deleteDryRunsByUser(userId);
             stats.forgetUser(userId);
             logger.info(`Data deletion: removed ${deleted} ban record(s) and ${appeals} appeal(s) for user ${userId}.`);
             await interaction.editReply({

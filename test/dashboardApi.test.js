@@ -1,4 +1,5 @@
 const test = require('node:test');
+const { PermissionFlagsBits } = require('discord.js');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 
@@ -33,6 +34,9 @@ db.getUniqueUserCount = async () => 6;
 db.countOpenAppeals = async () => 2;
 const purged = [];
 db.deleteAppealsByUser = async () => 1;
+db.deleteDryRunsByUser = async () => 1;
+db.getGuildBlocks = async () => [];
+db.getDryRuns = async () => [{ id: 1, user_id: '77777777777777777', user_tag: 'spammer', channel_name: 'trap', created_at: new Date('2026-10-01T10:00:00Z') }];
 const saved = [];
 const audits = [];
 const unbanned = [];
@@ -650,4 +654,41 @@ test('ban filters are parsed and passed on; malformed ones are ignored', async t
   const audit = await (await get(`/api/guilds/${GUILD}/audit?user=44444444444444444`)).json();
   assert.equal(audit.people.length, 1);
   assert.equal((await (await get(`/api/guilds/${GUILD}/audit-export`)).json()).entries.length, 1);
+});
+
+test('Manage Server can only look, and only where an administrator allowed it', async t => {
+  const MANAGER = '88888888888888881';
+  const original = guildSettings.getGuildConfig;
+  let readOnlyAccess = true;
+  guildSettings.getGuildConfig = id => ({ ...original(id), readOnlyAccess });
+  const fetchMember = client.guilds.cache.get(GUILD).members.fetch;
+  client.guilds.cache.get(GUILD).members.fetch = async options => ((options?.user ?? options) === MANAGER
+    ? { permissions: { has: flag => flag === PermissionFlagsBits.ManageGuild } }
+    : fetchMember(options));
+  t.after(() => {
+    guildSettings.getGuildConfig = original;
+    client.guilds.cache.get(GUILD).members.fetch = fetchMember;
+  });
+
+  await withServer({ token: TOKEN }, async server => {
+    const ask = (path, options) => request(server, path, { user: MANAGER, ...options });
+    const overview = await ask(`/api/guilds/${GUILD}`);
+    assert.equal(overview.body.access, 'read');
+    const bans = await ask(`/api/guilds/${GUILD}/bans`);
+    assert.equal(bans.status, 200);
+    assert.equal(bans.body.bans[0].messageContent, null);
+    assert.equal((await ask(`/api/guilds/${GUILD}/dry-runs`)).status, 200);
+
+    for (const route of ['appeals', 'export', 'audit-export']) {
+      assert.equal((await ask(`/api/guilds/${GUILD}/${route}`)).status, 404, route);
+    }
+    const before = [saved.length, unbanned.length];
+    for (const [route, body] of [['settings', { dryRun: true }], ['unban', { userId: '77777777777777777' }], ['appeals', { appealId: 1, decision: 'approve' }]]) {
+      assert.equal((await ask(`/api/guilds/${GUILD}/${route}`, { method: 'POST', body })).status, 422, route);
+    }
+    assert.deepEqual([saved.length, unbanned.length], before);
+
+    readOnlyAccess = false;
+    assert.equal((await ask(`/api/guilds/${GUILD}`)).status, 404);
+  });
 });

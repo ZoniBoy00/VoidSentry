@@ -9,6 +9,7 @@
  * @module utils/ownerAlerts
  */
 
+const guildSettings = require('./guildSettings');
 const logger = require('./logger');
 
 /** Minimum time between two alerts of the same kind for the same server. */
@@ -36,6 +37,8 @@ const ALERTS = {
 async function alertGuildOwner(guild, kind) {
     const advice = ALERTS[kind];
     if (!advice) return false;
+    // Servers can turn off the messages about ban problems; appeals have their own switch.
+    if (kind !== 'appeal' && guildSettings.getGuildConfig(guild.id).ownerAlerts === false) return false;
 
     const key = `${guild.id}:${kind}`;
     const now = Date.now();

@@ -335,19 +335,20 @@ async function getUniqueUserCount(guildId = null) {
  */
 async function loadGuildSettings() {
     const db = await getPool();
-    const [settings] = await db.query(`SELECT guild_id, log_channel_id, ban_reason, delete_message_seconds, dry_run, appeals_enabled, appeal_cooldown_days FROM guild_settings`);
+    const [settings] = await db.query(`SELECT guild_id, log_channel_id, ban_reason, delete_message_seconds, dry_run, appeals_enabled, appeal_cooldown_days, owner_alerts, appeal_instructions, appeal_ping_role_id, appeal_expire_days, read_only_access FROM guild_settings`);
     const [channels] = await db.query(`SELECT channel_id, guild_id FROM trap_channels`);
     const [exemptRoles] = await db.query(`SELECT guild_id, role_id FROM exempt_roles`);
     return { settings, channels, exemptRoles };
 }
 
-const GUILD_SETTING_COLUMNS = new Set(['log_channel_id', 'ban_reason', 'delete_message_seconds', 'dry_run', 'appeals_enabled', 'appeal_cooldown_days']);
+const GUILD_SETTING_COLUMNS = new Set(['log_channel_id', 'ban_reason', 'delete_message_seconds', 'dry_run', 'appeals_enabled', 'appeal_cooldown_days',
+    'owner_alerts', 'appeal_instructions', 'appeal_ping_role_id', 'appeal_expire_days', 'read_only_access']);
 
 /**
  * Set (or clear with null) one per-server setting.
  *
  * @param {string} guildId - Server ID
- * @param {'log_channel_id'|'ban_reason'|'delete_message_seconds'|'dry_run'|'appeals_enabled'|'appeal_cooldown_days'} column - Setting column
+ * @param {string} column - One of GUILD_SETTING_COLUMNS
  * @param {string|number|null} value - New value, or null to fall back to the global default
  */
 async function setGuildSetting(guildId, column, value) {
@@ -399,6 +400,7 @@ async function removeGuildData(guildId) {
     // Nobody could decide them any more.
     await db.query(`DELETE FROM appeals WHERE guild_id = ?`, [guildId]);
     await db.query(`DELETE FROM appeal_blocks WHERE guild_id = ?`, [guildId]);
+    await db.query(`DELETE FROM dry_runs WHERE guild_id = ?`, [guildId]);
 }
 
 /**
@@ -704,6 +706,91 @@ async function purgeDecidedAppeals(days) {
 }
 
 /**
+ * Open appeals of a server that have waited more than N days.
+ *
+ * @param {string} guildId - Server ID
+ * @param {number} days - How long an appeal may wait
+ * @returns {Promise<Object[]>}
+ */
+async function getStaleAppeals(guildId, days) {
+    const db = await getPool();
+    const [rows] = await db.query(
+        `SELECT ${APPEAL_COLUMNS} FROM appeals WHERE guild_id = ? AND status = 'open' AND created_at < (NOW() - INTERVAL ? DAY) LIMIT 100`,
+        [guildId, days]
+    );
+    return rows;
+}
+
+/**
+ * Stop the bot from staying on a server.
+ *
+ * @param {string} guildId - Server ID
+ * @param {string} guildName - Name, for the owner's list
+ */
+async function addGuildBlock(guildId, guildName) {
+    const db = await getPool();
+    await db.query('INSERT IGNORE INTO guild_blocks (guild_id, guild_name) VALUES (?, ?)', [guildId, guildName.slice(0, 100)]);
+}
+
+/**
+ * @param {string} guildId - Server ID
+ * @returns {Promise<boolean>} Whether it was blocked
+ */
+async function removeGuildBlock(guildId) {
+    const db = await getPool();
+    const [result] = await db.query('DELETE FROM guild_blocks WHERE guild_id = ?', [guildId]);
+    return result.affectedRows > 0;
+}
+
+/** Every blocked server, newest first. */
+async function getGuildBlocks() {
+    const db = await getPool();
+    const [rows] = await db.query('SELECT guild_id, guild_name, created_at FROM guild_blocks ORDER BY created_at DESC LIMIT 500');
+    return rows;
+}
+
+/**
+ * Remember who dry-run mode would have banned. No message content is stored.
+ *
+ * @param {{guildId: string, userId: string, userTag: string, channelName: string}} entry
+ */
+async function addDryRun({ guildId, userId, userTag, channelName }) {
+    const db = await getPool();
+    await db.query(
+        'INSERT INTO dry_runs (guild_id, user_id, user_tag, channel_name) VALUES (?, ?, ?, ?)',
+        [guildId, userId, userTag.slice(0, 100), channelName.slice(0, 100)]
+    );
+}
+
+/**
+ * @param {string} guildId - Server ID
+ * @param {number} [limit] - Most rows to return
+ * @returns {Promise<Object[]>} Newest first
+ */
+async function getDryRuns(guildId, limit = 50) {
+    const db = await getPool();
+    const [rows] = await db.query(
+        'SELECT id, user_id, user_tag, channel_name, created_at FROM dry_runs WHERE guild_id = ? ORDER BY created_at DESC, id DESC LIMIT ?',
+        [guildId, limit]
+    );
+    return rows;
+}
+
+/** Delete a user's dry-run entries everywhere (data deletion request). */
+async function deleteDryRunsByUser(userId) {
+    const db = await getPool();
+    const [result] = await db.query('DELETE FROM dry_runs WHERE user_id = ?', [userId]);
+    return result.affectedRows;
+}
+
+/** Delete dry-run entries older than N days. */
+async function purgeDryRuns(days) {
+    const db = await getPool();
+    const [result] = await db.query('DELETE FROM dry_runs WHERE created_at < (NOW() - INTERVAL ? DAY)', [days]);
+    return result.affectedRows;
+}
+
+/**
  * Close the database connection pool.
  */
 async function closePool() {
@@ -755,5 +842,13 @@ module.exports = {
     getAppealBlocks,
     deleteAppealsByUser,
     purgeDecidedAppeals,
+    getStaleAppeals,
+    addGuildBlock,
+    removeGuildBlock,
+    getGuildBlocks,
+    addDryRun,
+    getDryRuns,
+    deleteDryRunsByUser,
+    purgeDryRuns,
     closePool,
 };

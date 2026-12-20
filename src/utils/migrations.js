@@ -107,6 +107,36 @@ const MIGRATIONS = [
             ) ${TABLE_OPTIONS}`,
         ],
     },
+    {
+        version: 5,
+        name: 'per-server dashboard and appeal options',
+        // One statement: MySQL applies it completely or not at all, so it can be retried.
+        statements: [
+            'ALTER TABLE guild_settings ADD COLUMN owner_alerts TINYINT(1) NULL, ADD COLUMN appeal_instructions VARCHAR(500) NULL, '
+            + 'ADD COLUMN appeal_ping_role_id VARCHAR(20) NULL, ADD COLUMN appeal_expire_days INT NULL, ADD COLUMN read_only_access TINYINT(1) NULL',
+        ],
+    },
+    {
+        version: 6,
+        name: 'server blocklist and dry-run history',
+        statements: [
+            `CREATE TABLE IF NOT EXISTS guild_blocks (
+                guild_id VARCHAR(20) NOT NULL PRIMARY KEY,
+                guild_name VARCHAR(100) NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            ) ${TABLE_OPTIONS}`,
+            `CREATE TABLE IF NOT EXISTS dry_runs (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                guild_id VARCHAR(20) NOT NULL,
+                user_id VARCHAR(20) NOT NULL,
+                user_tag VARCHAR(100) NOT NULL,
+                channel_name VARCHAR(100) NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_dry_guild (guild_id, created_at),
+                INDEX idx_dry_user (user_id)
+            ) ${TABLE_OPTIONS}`,
+        ],
+    },
 ];
 
 /**

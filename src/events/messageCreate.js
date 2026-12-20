@@ -214,6 +214,8 @@ async function handleTrapMessage(client, message, { edited = false } = {}) {
         // Dry run: report only.
         if (guildConfig.dryRun) {
             logger.info(`Dry run: would have banned ${author.tag} (${author.id}) in ${guild.name}.`);
+            await db.addDryRun({ guildId: guild.id, userId: author.id, userTag: author.tag, channelName: channel.name })
+                .catch(error => logger.error('Could not store the dry-run entry.', error));
             await notifyLogChannel(client, guild, guildConfig.logChannelId,
                 `🧪 **Dry run:** would have banned ${tag} (\`${author.id}\`) for ${edited ? 'editing a message' : 'writing'} in <#${where.id}>. No action was taken.`);
             return;

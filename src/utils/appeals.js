@@ -101,6 +101,7 @@ async function listForAppellant(client, userId) {
             bannedAt: new Date(ban.created_at).toISOString(),
             channelName: ban.channel_name,
             ...(await standing(client, ban.guild_id, userId, ban, latestAppeal)),
+            instructions: guild ? guildSettings.getGuildConfig(guild.id).appealInstructions : null,
             appeal: latestAppeal ? appealJson(latestAppeal) : null,
         };
     }));
@@ -150,10 +151,16 @@ function createAppealEmbed(appeal, ban) {
 
 /** Tell moderators about a new appeal: the log channel and, at most once a day, the owner. Never throws. */
 async function notifyModerators(guild, appeal, ban) {
-    const { logChannelId } = guildSettings.getGuildConfig(guild.id);
+    const { logChannelId, appealPingRoleId } = guildSettings.getGuildConfig(guild.id);
     const channel = logChannelId ? await fetchChannel(guild, logChannelId) : null;
     if (channel) {
-        await channel.send({ embeds: [createAppealEmbed(appeal, ban)], components: [createDecisionRow(appeal.id)], allowedMentions: { parse: [] } })
+        await channel.send({
+            ...(appealPingRoleId ? { content: `<@&${appealPingRoleId}>` } : {}),
+            embeds: [createAppealEmbed(appeal, ban)],
+            components: [createDecisionRow(appeal.id)],
+            // Only the chosen role may be pinged; nothing in the appeal text can mention anyone.
+            allowedMentions: appealPingRoleId ? { parse: [], roles: [appealPingRoleId] } : { parse: [] },
+        })
             .catch(error => logger.warn(`Could not post appeal #${appeal.id} to the log channel: ${error?.message || error}`));
     }
     await alertGuildOwner(guild, 'appeal');
@@ -163,9 +170,11 @@ async function notifyModerators(guild, appeal, ban) {
 async function notifyAppellant(client, appeal, guildName, status, reply) {
     let timer;
     try {
-        const text = status === 'approved'
-            ? `✅ Your appeal to **${guildName}** was approved and the ban was lifted.`
-            : `❌ Your appeal to **${guildName}** was denied.`;
+        const text = {
+            approved: `✅ Your appeal to **${guildName}** was approved and the ban was lifted.`,
+            denied: `❌ Your appeal to **${guildName}** was denied.`,
+            closed: `Your appeal to **${guildName}** was closed without an answer. You can send a new one.`,
+        }[status];
         const message = reply ? `${text}\n\nReply from the moderators:\n> ${sanitizeEmbedText(reply, MAX_REPLY_LENGTH)}` : text;
         const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('DM timed out')), DM_TIMEOUT_MS); });
         const user = await Promise.race([client.users.fetch(appeal.user_id), timeout]);
@@ -272,6 +281,29 @@ async function decideAppealFor(guild, { appealId, deciderId, decision, reply = n
 }
 
 /**
+ * Close appeals that have waited longer than their server allows. Servers that
+ * have not set a time keep appeals open until someone decides.
+ *
+ * @param {import('discord.js').Client} client - Discord client
+ * @returns {Promise<number>} Appeals closed
+ */
+async function closeStaleAppeals(client) {
+    let closed = 0;
+    for (const guild of client.guilds.cache.values()) {
+        const days = guildSettings.getGuildConfig(guild.id).appealExpireDays;
+        if (!days) continue;
+        const reply = `Nobody answered within ${days} days, so the appeal was closed.`;
+        for (const appeal of await db.getStaleAppeals(guild.id, days)) {
+            if (!await db.decideAppeal(appeal.id, { status: 'closed', reply, decidedBy: null })) continue;
+            closed += 1;
+            await recordAudit(guild.id, client.user.id, `appeal #${appeal.id} closed after ${days} days without an answer (user ${appeal.user_id})`);
+            await notifyAppellant(client, appeal, guild.name, 'closed', null);
+        }
+    }
+    return closed;
+}
+
+/**
  * Approve or Deny pressed in the log channel. Deny opens a short form for an optional reply.
  *
  * @param {import('discord.js').ButtonInteraction} interaction
@@ -342,6 +374,7 @@ module.exports = {
     appealJson,
     listForAppellant,
     submitAppeal,
+    closeStaleAppeals,
     decideAppealFor,
     createDecisionRow,
     handleAppealButton,

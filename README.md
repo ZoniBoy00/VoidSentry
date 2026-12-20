@@ -41,6 +41,7 @@ A high-performance Discord security bot designed to catch and remove self-bots a
 - **Change log** — Every settings change and unban (from a command, the log button or the dashboard) is recorded with who made it, in the `audit_log` table.
 - **Owner alerts** — When the bot cannot ban on a server (missing permission, role too low), the server owner gets at most one direct message a day about it.
 - **Ban appeals (opt-in, needs the website)** — A server can turn appeals on from the dashboard. A banned person then signs in on the website with Discord and appeals; moderators get a post in the log channel with **Approve and unban** and **Deny** buttons (Deny asks for an optional reply), the owner gets at most one DM a day, and the dashboard lists open and decided appeals. One open appeal per server, a wait after a denial (7 days by default, adjustable), a per-server block list, rate limits, and decided appeals are deleted after 90 days. The warning in trap channels and the ban DM mention the appeal form only on servers that accept appeals.
+- **More dashboard options** — Unanswered appeals can close by themselves, moderators can add instructions to the appeal form and ping a role about new appeals, the owner messages about ban problems can be switched off, and Manage Server holders can be given read-only access (no message or appeal texts). Dry-run mode keeps a 30-day list of who it would have banned. The bot owner can block a server from adding the bot again.
 - **Optional web dashboard** — The hosted bot at [voidsentry.vercel.app](https://voidsentry.vercel.app) has a dashboard for settings, ban history, statistics, unbans and CSV export. Its website is not open source; the API it uses is in this repository and switched off unless you configure it. Self-hosted bots are fully usable with slash commands alone (see [Running without the dashboard](#running-without-the-dashboard)).
 - **Live Status** — The bot's "Watching" status rotates between your `STATUS_TEXT`, the number of servers and the total number of users banned.
 - **Structured Logging** — Pino-based logger with categories (system, security, ban, detection, command)
@@ -77,6 +78,7 @@ VoidSentry/
 │   ├── events/
 │   │   ├── ready.js               # Bot startup & database init
 │   │   ├── interactionCreate.js   # Slash command router
+│   │   ├── guildCreate.js         # Leaves servers the bot owner blocked
 │   │   ├── guildDelete.js         # Cleans up when the bot leaves a server
 │   │   ├── channelDelete.js       # Unregisters deleted trap channels
 │   │   ├── messageCreate.js       # Core trap detection & ban logic
@@ -290,7 +292,12 @@ CREATE TABLE guild_settings (
     delete_message_seconds INT NULL,
     dry_run TINYINT(1) NULL,
     appeals_enabled TINYINT(1) NULL,      -- migration 4; NULL = off
-    appeal_cooldown_days INT NULL         -- migration 4; NULL = 7 days
+    appeal_cooldown_days INT NULL,        -- migration 4; NULL = 7 days
+    owner_alerts TINYINT(1) NULL,         -- migration 5; NULL = on
+    appeal_instructions VARCHAR(500) NULL,
+    appeal_ping_role_id VARCHAR(20) NULL,
+    appeal_expire_days INT NULL,          -- NULL = appeals stay open
+    read_only_access TINYINT(1) NULL      -- NULL = off
 );
 
 CREATE TABLE trap_channels (
@@ -306,7 +313,7 @@ CREATE TABLE exempt_roles (
 );
 ```
 
-Also created by migrations: `audit_log` (who changed which setting or lifted which ban, and when), `session_revocations` (dashboard "sign out everywhere"), `appeals` and `appeal_blocks` (ban appeals and who may not appeal on a server) and `schema_migrations` (which migrations have run). `src/utils/migrations.js` has the exact definitions.
+Also created by migrations: `audit_log` (who changed which setting or lifted which ban, and when), `session_revocations` (dashboard "sign out everywhere"), `appeals` and `appeal_blocks` (ban appeals and who may not appeal on a server), `guild_blocks` (servers the bot leaves), `dry_runs` (who dry-run mode would have banned, 30 days) and `schema_migrations` (which migrations have run). `src/utils/migrations.js` has the exact definitions.
 
 ## Running without the dashboard
 

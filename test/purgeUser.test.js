@@ -45,6 +45,7 @@ test('deletes the stored records and forgets the user in memory', async () => {
   let appealsFor;
   db.deleteBansByUser = async id => { deletedFor = id; return 3; };
   db.deleteAppealsByUser = async id => { appealsFor = id; return 2; };
+  db.deleteDryRunsByUser = async () => 1;
   stats.recordBan(TARGET, 'target#0001', '1');
   stats.recordBan('99999999999999999', 'other#0001', '1');
 

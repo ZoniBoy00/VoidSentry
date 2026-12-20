@@ -262,6 +262,39 @@ test('database integration', { skip: !enabled && 'set TEST_DB_HOST to run agains
     assert.equal(await db.isAppealBlocked(OTHER_GUILD, OTHER_USER), false);
   });
 
+  await t.test('new server options, the blocklist and the dry-run history', async () => {
+    const guild = '99999999999999990';
+    for (const [column, value] of [['owner_alerts', 0], ['appeal_instructions', 'Which account?'], ['appeal_ping_role_id', '99999999999999999'], ['appeal_expire_days', 14], ['read_only_access', 1]]) {
+      await db.setGuildSetting(guild, column, value);
+    }
+    const row = (await db.loadGuildSettings()).settings.find(item => item.guild_id === guild);
+    assert.deepEqual([Number(row.owner_alerts), row.appeal_instructions, row.appeal_ping_role_id, Number(row.appeal_expire_days), Number(row.read_only_access)],
+      [0, 'Which account?', '99999999999999999', 14, 1]);
+
+    await db.addGuildBlock(guild, 'Blocked');
+    await db.addGuildBlock(guild, 'Blocked');
+    assert.equal((await db.getGuildBlocks()).length, 1);
+    assert.equal(await db.removeGuildBlock(guild), true);
+    assert.equal(await db.removeGuildBlock(guild), false);
+
+    await db.addDryRun({ guildId: guild, userId: USER, userTag: 'spammer', channelName: 'trap' });
+    await db.addDryRun({ guildId: guild, userId: OTHER_USER, userTag: 'other', channelName: 'trap' });
+    assert.equal((await db.getDryRuns(guild)).length, 2);
+    assert.equal(await db.deleteDryRunsByUser(USER), 1);
+    await query('UPDATE dry_runs SET created_at = NOW() - INTERVAL 40 DAY WHERE guild_id = ?', [guild]);
+    assert.equal(await db.purgeDryRuns(30), 1);
+
+    const appeal = await db.addAppeal({ guildId: guild, userId: USER, userTag: 'spammer', text: 'Still waiting.' });
+    assert.equal((await db.getStaleAppeals(guild, 7)).length, 0);
+    await query('UPDATE appeals SET created_at = NOW() - INTERVAL 10 DAY WHERE id = ?', [appeal]);
+    assert.deepEqual((await db.getStaleAppeals(guild, 7)).map(item => item.id), [appeal]);
+    assert.equal(await db.decideAppeal(appeal, { status: 'closed', reply: 'No answer.', decidedBy: null }), true);
+
+    await db.addDryRun({ guildId: guild, userId: USER, userTag: 'spammer', channelName: 'trap' });
+    await db.removeGuildData(guild);
+    assert.equal((await db.getDryRuns(guild)).length, 0);
+  });
+
   await t.test('recent banned users: one row per user, newest first, only inside the window', async () => {
     const RECENT_GUILD = '66666666666666666';
     await db.addBan(ban({ guildId: RECENT_GUILD, userId: USER, userTag: 'first' }));

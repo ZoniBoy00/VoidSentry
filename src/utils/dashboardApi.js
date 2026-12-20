@@ -5,7 +5,8 @@
  * Discord user it acts for in the X-Discord-User header. The bot does not trust
  * the website's view of that user's rights: for every server it looks the member
  * up itself and only answers if they are the owner or have Administrator, the
- * same rule the slash commands use.
+ * same rule the slash commands use. A server can also let Manage Server holders
+ * look without changing anything.
  *
  * The bot owner (OWNER_ID) may open every server and use the /api/admin routes.
  *
@@ -22,6 +23,7 @@
  *   GET  /api/guilds/:id/export     the newest 2,000 bans of one server, for a CSV download
  *   GET  /api/guilds/:id/stats      ban statistics of one server for the last 30 days
  *   GET  /api/guilds/:id/audit      recent settings changes (?user= for one person's)
+ *   GET  /api/guilds/:id/dry-runs   who dry-run mode would have banned lately
  *   GET  /api/guilds/:id/audit-export  the newest 2,000 changes, for a CSV download
  *   POST /api/guilds/:id/settings   change settings (see dashboardSettings.js)
  *   POST /api/guilds/:id/unban      lift a Discord ban ({userId}), with an audit entry
@@ -33,7 +35,8 @@
  *   GET  /api/admin/bans            ban history across all servers (owner only)
  *   GET  /api/admin/stats           ban statistics of all servers for the last 30 days (owner only)
  *   POST /api/admin/purge-user      delete a user's ban records everywhere (owner only)
- *   POST /api/admin/leave           make the bot leave a server ({guildId}) (owner only)
+ *   POST /api/admin/leave           make the bot leave a server ({guildId, block?}) (owner only)
+ *   POST /api/admin/unblock         let a blocked server add the bot again ({guildId}) (owner only)
  *
  * @module utils/dashboardApi
  */
@@ -93,18 +96,21 @@ const APPEAL_LIMITS = { perUser: 5, total: 200, windowMs: 60 * 60 * 1000 };
 const pendingLookups = new Map();
 
 /**
- * Whether the user has Administrator in the server right now. Asks Discord
- * every time: guild.members.fetch(id) alone returns a cached member without a
- * request, which would keep access alive after the role or membership is gone.
- * Any failure counts as "no".
+ * The user's rights in the server right now. Asks Discord every time:
+ * guild.members.fetch(id) alone returns a cached member without a request,
+ * which would keep access alive after the role or membership is gone. Any
+ * failure counts as no rights.
  */
-function isAdministrator(guild, userId) {
+function memberRights(guild, userId) {
     const key = `${guild.id}:${userId}`;
     let lookup = pendingLookups.get(key);
     if (!lookup) {
         lookup = guild.members.fetch({ user: userId, force: true, cache: false })
-            .then(member => Boolean(member?.permissions?.has(PermissionFlagsBits.Administrator)))
-            .catch(() => false)
+            .then(member => ({
+                administrator: Boolean(member?.permissions?.has(PermissionFlagsBits.Administrator)),
+                manageServer: Boolean(member?.permissions?.has(PermissionFlagsBits.ManageGuild)),
+            }))
+            .catch(() => ({ administrator: false, manageServer: false }))
             .finally(() => pendingLookups.delete(key));
         pendingLookups.set(key, lookup);
     }
@@ -112,18 +118,23 @@ function isAdministrator(guild, userId) {
 }
 
 /**
- * The server if the user may manage it through the dashboard, otherwise null.
+ * What the user may do with a server on the dashboard. 'admin' can change
+ * things; 'read' can only look, and only where an administrator allowed Manage
+ * Server holders to.
  *
  * @param {import('discord.js').Client} client - Discord client
  * @param {string} guildId - Server ID
  * @param {string} userId - Discord user the request acts for
- * @returns {Promise<import('discord.js').Guild|null>}
+ * @returns {Promise<{guild: import('discord.js').Guild, level: 'admin'|'read'}|null>}
  */
-async function manageableGuild(client, guildId, userId) {
+async function guildAccess(client, guildId, userId) {
     const guild = client.guilds.cache.get(guildId);
     if (!guild) return null;
-    if (guild.ownerId === userId || userId === CONFIG.OWNER_ID) return guild;
-    return (await isAdministrator(guild, userId)) ? guild : null;
+    if (guild.ownerId === userId || userId === CONFIG.OWNER_ID) return { guild, level: 'admin' };
+    const rights = await memberRights(guild, userId);
+    if (rights.administrator) return { guild, level: 'admin' };
+    if (rights.manageServer && guildSettings.getGuildConfig(guildId).readOnlyAccess) return { guild, level: 'read' };
+    return null;
 }
 
 /**
@@ -177,6 +188,11 @@ async function describeGuild(guild) {
             exemptRoles: config.exemptRoleIds.map(id => named(guild.roles.cache, id)),
             appealsEnabled: config.appealsEnabled,
             appealCooldownDays: config.appealCooldownDays,
+            ownerAlerts: config.ownerAlerts,
+            appealInstructions: config.appealInstructions,
+            appealPingRole: config.appealPingRoleId ? named(guild.roles.cache, config.appealPingRoleId) : null,
+            appealExpireDays: config.appealExpireDays,
+            readOnlyAccess: config.readOnlyAccess,
         },
         health: {
             canBan: Boolean(me?.permissions?.has(PermissionFlagsBits.BanMembers)),
@@ -362,7 +378,9 @@ function createDashboardApi(client, { limits = {} } = {}) {
                             bans: counts.get(guild.id) ?? 0,
                         }))
                         .sort((a, b) => b.bans - a.bans || a.name.localeCompare(b.name));
+                    const blocked = await db.getGuildBlocks();
                     return send(200, {
+                        blocked: blocked.map(row => ({ id: row.guild_id, name: row.guild_name, createdAt: new Date(row.created_at).toISOString() })),
                         servers,
                         totals: { bans: Number(totalBans), uniqueUsers: Number(uniqueUsers) },
                         uptimeSeconds: Math.floor(process.uptime()),
@@ -393,6 +411,8 @@ function createDashboardApi(client, { limits = {} } = {}) {
                     const guild = client.guilds.cache.get(target);
                     if (!guild) return send(422, { ok: false, error: 'The bot is not in that server.' });
                     try {
+                        // Blocked first, so an immediate re-invite is already refused.
+                        if (body?.block === true) await db.addGuildBlock(guild.id, guild.name);
                         await guild.leave();
                     } catch (error) {
                         logger.error(`Failed to leave guild ${target} from the dashboard.`, error);
@@ -402,12 +422,21 @@ function createDashboardApi(client, { limits = {} } = {}) {
                     return send(200, { ok: true });
                 }
 
+                if (req.method === 'POST' && parts.length === 3 && parts[2] === 'unblock') {
+                    const body = await readJson(req);
+                    const target = String(body?.guildId ?? '');
+                    if (!SNOWFLAKE.test(target) || !await db.removeGuildBlock(target)) return send(422, { ok: false, error: 'That server is not blocked.' });
+                    logger.info(`Dashboard: owner ${userId} unblocked server ${target}.`);
+                    return send(200, { ok: true });
+                }
+
                 if (req.method === 'POST' && parts.length === 3 && parts[2] === 'purge-user') {
                     const body = await readJson(req);
                     const target = String(body?.userId ?? '');
                     if (!SNOWFLAKE.test(target)) return send(400, { error: 'invalid userId' });
                     const deleted = await db.deleteBansByUser(target);
                     const deletedAppeals = await db.deleteAppealsByUser(target);
+                    await db.deleteDryRunsByUser(target);
                     logger.info(`Dashboard: owner ${userId} deleted ${deleted} ban record(s) and ${deletedAppeals} appeal(s) of ${target}.`);
                     return send(200, { deleted: Number(deleted), deletedAppeals: Number(deletedAppeals) });
                 }
@@ -425,10 +454,11 @@ function createDashboardApi(client, { limits = {} } = {}) {
                 // Each check asks Discord, so they run a few at a time rather than all at once.
                 const checked = [];
                 for (let i = 0; i < ids.length; i += LOOKUP_BATCH) {
-                    checked.push(...await Promise.all(ids.slice(i, i + LOOKUP_BATCH).map(id => manageableGuild(client, id, userId))));
+                    checked.push(...await Promise.all(ids.slice(i, i + LOOKUP_BATCH).map(id => guildAccess(client, id, userId))));
                 }
                 return send(200, {
-                    guilds: checked.filter(Boolean).map(guild => ({
+                    guilds: checked.filter(Boolean).map(({ guild, level }) => ({
+                        readOnly: level === 'read',
                         id: guild.id,
                         name: guild.name,
                         icon: guild.iconURL?.({ size: 128, extension: 'png' }) ?? null,
@@ -438,10 +468,25 @@ function createDashboardApi(client, { limits = {} } = {}) {
 
             if (parts[1] === 'guilds' && SNOWFLAKE.test(parts[2] || '') && parts.length <= 4) {
                 // The same answer whether the server does not exist or the user may not open it.
-                const guild = await manageableGuild(client, parts[2], userId);
-                if (!guild) return send(404, { error: 'not found' });
+                const access = await guildAccess(client, parts[2], userId);
+                if (!access) return send(404, { error: 'not found' });
+                const { guild } = access;
+                const readOnly = access.level === 'read';
+                // Read-only access never changes anything and never sees message or appeal texts.
+                if (readOnly && req.method !== 'GET') return send(422, { ok: false, error: 'You can view this server but not change it.' });
+                if (readOnly && ['appeals', 'export', 'audit-export'].includes(parts[3])) return send(404, { error: 'not found' });
 
-                if (parts.length === 3) return send(200, await describeGuild(guild));
+                if (parts.length === 3) return send(200, { ...await describeGuild(guild), access: access.level });
+
+                if (parts[3] === 'dry-runs') {
+                    const rows = await db.getDryRuns(guild.id);
+                    return send(200, {
+                        entries: rows.map(row => ({
+                            id: row.id, userId: row.user_id, userTag: row.user_tag, channelName: row.channel_name,
+                            createdAt: new Date(row.created_at).toISOString(),
+                        })),
+                    });
+                }
 
                 if (parts[3] === 'settings' && req.method === 'POST') {
                     const result = await applySettings(guild, userId, await readJson(req));
@@ -535,7 +580,7 @@ function createDashboardApi(client, { limits = {} } = {}) {
                         total,
                         page,
                         pageSize: PAGE_SIZE,
-                        bans: rows.map(banJson),
+                        bans: rows.map(banJson).map(ban => (readOnly ? { ...ban, messageContent: null } : ban)),
                     });
                 }
             }
@@ -548,4 +593,4 @@ function createDashboardApi(client, { limits = {} } = {}) {
     };
 }
 
-module.exports = { createDashboardApi, manageableGuild, PAGE_SIZE };
+module.exports = { createDashboardApi, guildAccess, PAGE_SIZE };

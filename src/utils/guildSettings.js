@@ -36,6 +36,11 @@ async function load() {
             dryRun: row.dry_run === null || row.dry_run === undefined ? null : Boolean(row.dry_run),
             appealsEnabled: Boolean(row.appeals_enabled),
             appealCooldownDays: row.appeal_cooldown_days ?? null,
+            ownerAlerts: row.owner_alerts === null || row.owner_alerts === undefined ? null : Boolean(row.owner_alerts),
+            appealInstructions: row.appeal_instructions ?? null,
+            appealPingRoleId: row.appeal_ping_role_id ?? null,
+            appealExpireDays: row.appeal_expire_days ?? null,
+            readOnlyAccess: Boolean(row.read_only_access),
         });
     }
     for (const row of data.exemptRoles || []) {
@@ -60,7 +65,8 @@ function isTrapChannel(guildId, channelId) {
  * Effective configuration for a server (stored values over global defaults).
  *
  * @param {string} guildId - Server ID
- * @returns {{logChannelId: string|null, banReason: string, deleteMessageSeconds: number, dryRun: boolean, exemptRoleIds: string[], appealsEnabled: boolean, appealCooldownDays: number}}
+ * @returns {{logChannelId: string|null, banReason: string, deleteMessageSeconds: number, dryRun: boolean, exemptRoleIds: string[], appealsEnabled: boolean, appealCooldownDays: number,
+ *   ownerAlerts: boolean, appealInstructions: string|null, appealPingRoleId: string|null, appealExpireDays: number|null, readOnlyAccess: boolean}}
  */
 function getGuildConfig(guildId) {
     const stored = settings.get(guildId) || {};
@@ -73,6 +79,12 @@ function getGuildConfig(guildId) {
         // Off unless the server turned them on.
         appealsEnabled: Boolean(stored.appealsEnabled),
         appealCooldownDays: stored.appealCooldownDays ?? DEFAULT_APPEAL_COOLDOWN_DAYS,
+        ownerAlerts: stored.ownerAlerts ?? true,
+        appealInstructions: stored.appealInstructions || null,
+        appealPingRoleId: stored.appealPingRoleId || null,
+        appealExpireDays: stored.appealExpireDays ?? null,
+        // Off unless an administrator lets Manage Server holders look at the dashboard.
+        readOnlyAccess: Boolean(stored.readOnlyAccess),
     };
 }
 
@@ -127,7 +139,18 @@ const setDryRun = (guildId, enabled) => updateSetting(guildId, 'dry_run', 'dryRu
 const setAppealsEnabled = (guildId, enabled) => updateSetting(guildId, 'appeals_enabled', 'appealsEnabled', enabled ? 1 : 0);
 const setAppealCooldownDays = (guildId, days) => updateSetting(guildId, 'appeal_cooldown_days', 'appealCooldownDays', days);
 
+const setOwnerAlerts = (guildId, enabled) => updateSetting(guildId, 'owner_alerts', 'ownerAlerts', enabled ? 1 : 0);
+const setAppealInstructions = (guildId, text) => updateSetting(guildId, 'appeal_instructions', 'appealInstructions', text);
+const setAppealPingRole = (guildId, roleId) => updateSetting(guildId, 'appeal_ping_role_id', 'appealPingRoleId', roleId);
+const setAppealExpireDays = (guildId, days) => updateSetting(guildId, 'appeal_expire_days', 'appealExpireDays', days);
+const setReadOnlyAccess = (guildId, enabled) => updateSetting(guildId, 'read_only_access', 'readOnlyAccess', enabled ? 1 : 0);
+
 module.exports = {
+    setOwnerAlerts,
+    setAppealInstructions,
+    setAppealPingRole,
+    setAppealExpireDays,
+    setReadOnlyAccess,
     load,
     isTrapChannel,
     getGuildConfig,
