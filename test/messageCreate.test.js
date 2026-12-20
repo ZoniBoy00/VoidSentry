@@ -152,8 +152,13 @@ test('dry-run reports but does not ban', async () => {
   await guildSettings.setDryRun('12345678901234567', true);
   const { message, actions } = makeMessage();
   const storedBansBefore = storedBans;
+  const dryRuns = [];
+  db.addDryRun = async entry => { dryRuns.push(entry); };
   await handler.execute({}, message);
   await guildSettings.setDryRun('12345678901234567', false);
+  assert.equal(dryRuns.length, 1);
+  assert.equal(typeof dryRuns[0].channelName, 'string');
+  assert.equal('messageContent' in dryRuns[0], false);
   assert.equal(actions.some(action => action.type === 'ban'), false);
   assert.equal(actions.some(action => action.type === 'dm'), false);
   assert.equal(actions.some(action => action.type === 'delete'), false);

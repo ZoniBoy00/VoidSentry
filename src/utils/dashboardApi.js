@@ -474,7 +474,8 @@ function createDashboardApi(client, { limits = {} } = {}) {
                 const readOnly = access.level === 'read';
                 // Read-only access never changes anything and never sees message or appeal texts.
                 if (readOnly && req.method !== 'GET') return send(422, { ok: false, error: 'You can view this server but not change it.' });
-                if (readOnly && ['appeals', 'export', 'audit-export'].includes(parts[3])) return send(404, { error: 'not found' });
+                // An allow list, so that a route added later starts out closed to them.
+                if (readOnly && ![undefined, 'bans', 'stats', 'audit', 'dry-runs'].includes(parts[3])) return send(404, { error: 'not found' });
 
                 if (parts.length === 3) return send(200, { ...await describeGuild(guild), access: access.level });
 
